@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'preact/hooks';
 import { Sheet, Icon, Field, toast, Check, haptic, MenuBtn } from '../ui.jsx';
 import { compress } from '../lib/image.js';
 import { sb, callFn, brl, PAYMENTS, firstName } from '../data.js';
-import { CATEGORY_META, CATEGORY_NAMES, guessCategory, productKey } from '../lib/categories.js';
+import { CATEGORY_META, CATEGORY_NAMES, guessCategory, productKey, normalize, prettyName } from '../lib/categories.js';
 import { suggestions, productHistory } from '../lib/suggest.js';
 import { todayStr, fmtRel } from '../lib/schedule.js';
 import { medStockDays } from '../actions.js';
@@ -62,7 +62,7 @@ function ScanSheet({ open, onClose, store, onDone }) {
         {kind === 'foto' && <button class={photos.length ? 'btn ghost grow' : 'btn grow'} onClick={() => camInput.current.click()} disabled={busy || photos.length >= 4}>{Icon.camera} {photos.length ? 'Outra foto' : 'Tirar foto'}</button>}
         <button class={kind === 'foto' || photos.length ? 'btn ghost grow' : 'btn grow'} onClick={() => galInput.current.click()} disabled={busy || photos.length >= 4}>{Icon.photo} {kind === 'foto' ? 'Da galeria' : 'Escolher print'}</button>
       </div>
-      <Field label="Pago com"><div class="chips" style={{ marginTop: 2 }}>{PAYMENTS.map((p) => <button key={p} class={'chip' + (payment === p ? ' on' : '')} onClick={() => setPayment(p)}>{p}</button>)}</div></Field>
+      <Field label="Pago com"><div class="chips" style={{ marginTop: 2 }}>{PAYMENTS.map((p) => <button key={p} class={'chip pick' + (payment === p ? ' on' : '')} onClick={() => setPayment(p)}>{p}</button>)}</div></Field>
       {err && <div class="err">{err}</div>}
       <button class="btn block" disabled={!photos.length || busy} onClick={send}>{busy ? <><span class="spin" /> Lendo a notinha...</> : 'Ler e salvar'}</button>
       <p class="muted small" style={{ textAlign: 'center' }}>Toque numa foto pra remover (até 4). A leitura leva uns 10 a 20 segundos e depois você confere os itens.</p>
@@ -71,74 +71,154 @@ function ScanSheet({ open, onClose, store, onDone }) {
 }
 
 /* ---------------- Lançamento manual ---------------- */
-function ManualSheet({ open, onClose, store }) {
-  const [f, setF] = useState({});
-  useEffect(() => { if (open) setF({ store: '', date: todayStr(), total: '', payment: PAYMENTS[0], source: 'manual', items: '' }); }, [open]);
-  const set = (k, v) => setF((o) => ({ ...o, [k]: v }));
-  const save = async () => {
-    const total = Number(String(f.total).replace(',', '.'));
-    if (!total) return toast('Informe o valor total');
-    const { data: p, error } = await sb.from('purchases').insert({ store_name: f.store || null, purchased_at: f.date + 'T12:00:00-03:00', total, payment: f.payment, source: f.source }).select().single();
-    if (error) return toast('Erro: ' + error.message);
-    const lines = f.items.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (lines.length) {
-      const parsed = lines.map((l) => { const m = l.match(/^(.*?)[\s;-]+(?:R\$\s*)?(\d+(?:[.,]\d{1,2})?)$/); return m ? { name: m[1].trim(), total: Number(m[2].replace(',', '.')) } : { name: l, total: null }; });
-      const keys = parsed.map((x) => productKey(x.name));
-      const { data: ex } = await sb.from('products').select('id,key').in('key', keys);
-      const map = new Map((ex || []).map((x) => [x.key, x.id]));
-      const create = [...new Set(keys)].filter((k) => !map.has(k)).map((k) => { const n = parsed[keys.indexOf(k)].name; return { key: k, name: n, category: guessCategory(n) }; });
-      if (create.length) { const { data: c } = await sb.from('products').insert(create).select('id,key'); (c || []).forEach((x) => map.set(x.key, x.id)); }
-      await sb.from('purchase_items').insert(parsed.map((x, i) => ({ purchase_id: p.id, product_id: map.get(keys[i]), raw_name: x.name, qty: 1, unit_price: x.total, total: x.total })));
-    }
-    toast('Compra lançada'); onClose(); store.reload();
+const toNum = (v) => { const t = String(v ?? '').trim(); if (!t) return NaN; return Number(t.replace(/\./g, (m, i, str) => (str.includes(',') ? '' : '.')).replace(',', '.')); };
+const r2 = (n) => Math.round(n * 100) / 100;
+const fmtIn = (n) => (n == null || isNaN(n) ? '' : String(r2(n)).replace('.', ','));
+const emptyRow = () => ({ k: Math.random().toString(36).slice(2), name: '', qty: '1', unit: '', pid: null });
+
+function useProductIndex(st) {
+  return useMemo(() => {
+    const hist = productHistory(st);
+    return st.products.map((p) => {
+      const h = hist.get(p.id) || [];
+      return { id: p.id, name: p.name, n: normalize(p.name), last: h[0] ? h[0].unit_price : null, lastStore: h[0]?.store, count: h.length };
+    }).sort((a, b) => b.count - a.count);
+  }, [st.products, st.items, st.purchases]);
+}
+
+function ItemRows({ rows, setRows, index }) {
+  const [focus, setFocus] = useState(null);
+  const upd = (k, patch) => setRows((rs) => rs.map((r) => (r.k === k ? { ...r, ...patch } : r)));
+  const del = (k) => setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.k !== k) : [emptyRow()]));
+  const matchesFor = (r) => {
+    const q = normalize(r.name);
+    if (q.length < 2 || r.pid) return [];
+    const words = q.split(' ').filter(Boolean);
+    return index.filter((p) => words.every((w) => p.n.includes(w))).slice(0, 4);
   };
   return (
-    <Sheet open={open} onClose={onClose} title="Lançar à mão">
+    <div class="mrows">
+      {rows.map((r, i) => {
+        const q = toNum(r.qty), u = toNum(r.unit);
+        const line = q > 0 && u >= 0 ? r2(q * u) : null;
+        const ms = focus === r.k ? matchesFor(r) : [];
+        return (
+          <div key={r.k} class="mrow">
+            <div class="mrow-top">
+              <span class="mrow-n">{i + 1}</span>
+              <input class="grow" value={r.name} placeholder="Item (ex.: Leite integral 1L)" onFocus={() => setFocus(r.k)} onBlur={() => setTimeout(() => setFocus((f) => (f === r.k ? null : f)), 150)} onInput={(e) => upd(r.k, { name: e.target.value, pid: null })} />
+              <button class="mrow-x" aria-label="Remover item" onClick={() => del(r.k)}>×</button>
+            </div>
+            {ms.length > 0 && <div class="mrow-sug">{ms.map((p) => (
+              <button key={p.id} onMouseDown={(e) => e.preventDefault()} onClick={() => { upd(r.k, { name: p.name, pid: p.id, unit: r.unit || fmtIn(p.last) }); setFocus(null); }}>
+                <span>{p.name}</span>{p.last != null && <span class="muted"> · {brl(p.last)}{p.lastStore ? ' no ' + p.lastStore : ''}</span>}
+              </button>
+            ))}</div>}
+            <div class="mrow-nums">
+              <label><span>Qtd</span><input inputMode="decimal" value={r.qty} onInput={(e) => upd(r.k, { qty: e.target.value })} /></label>
+              <span class="mrow-op">×</span>
+              <label><span>Valor unitário</span><input inputMode="decimal" value={r.unit} placeholder="0,00" onInput={(e) => upd(r.k, { unit: e.target.value })} /></label>
+              <span class="mrow-op">=</span>
+              <div class="mrow-tot"><span>Total</span><b>{line != null ? brl(line) : '—'}</b></div>
+            </div>
+          </div>
+        );
+      })}
+      <button class="btn ghost block" onClick={() => setRows((rs) => [...rs, emptyRow()])}>+ Adicionar item</button>
+    </div>
+  );
+}
+
+function ManualSheet({ open, onClose, store }) {
+  const [f, setF] = useState({});
+  const [rows, setRows] = useState([emptyRow()]);
+  const [busy, setBusy] = useState(false);
+  const index = useProductIndex(store.st);
+  useEffect(() => { if (open) { setF({ store: '', date: todayStr(), total: '', payment: localStorage.getItem('ga-pay') || PAYMENTS[0], source: 'manual' }); setRows([emptyRow()]); setBusy(false); } }, [open]);
+  const set = (k, v) => setF((o) => ({ ...o, [k]: v }));
+  const filled = rows.filter((r) => r.name.trim());
+  const lines = filled.map((r) => { const q = toNum(r.qty), u = toNum(r.unit); return { ...r, q: q > 0 ? q : 1, u: u >= 0 ? u : null }; });
+  const sum = r2(lines.reduce((a, l) => a + (l.u != null ? l.q * l.u : 0), 0));
+  const missing = lines.filter((l) => l.u == null).length;
+  const total = toNum(f.total);
+  const hasTotal = total > 0;
+  const diff = hasTotal && sum > 0 ? r2(total - sum) : 0;
+  const save = async () => {
+    const finalTotal = hasTotal ? total : sum;
+    if (!(finalTotal > 0)) return toast('Informe o total pago ou o valor dos itens');
+    setBusy(true);
+    const { data: p, error } = await sb.from('purchases').insert({ store_name: f.store.trim() || null, purchased_at: f.date + 'T12:00:00-03:00', total: finalTotal, payment: f.payment, source: f.source }).select().single();
+    if (error) { setBusy(false); return toast('Erro: ' + error.message); }
+    localStorage.setItem('ga-pay', f.payment);
+    if (lines.length) {
+      const keys = lines.map((l) => productKey(l.name));
+      const need = [...new Set(keys.filter((k, i) => !lines[i].pid))];
+      const map = new Map();
+      if (need.length) {
+        const { data: ex } = await sb.from('products').select('id,key').in('key', need);
+        (ex || []).forEach((x) => map.set(x.key, x.id));
+        const create = need.filter((k) => !map.has(k)).map((k) => { const n = lines[keys.indexOf(k)].name.trim(); return { key: k, name: prettyName(n), category: guessCategory(n) }; });
+        if (create.length) { const { data: c } = await sb.from('products').insert(create).select('id,key'); (c || []).forEach((x) => map.set(x.key, x.id)); }
+      }
+      const { error: e2 } = await sb.from('purchase_items').insert(lines.map((l, i) => ({ purchase_id: p.id, product_id: l.pid || map.get(keys[i]), raw_name: l.name.trim(), qty: l.q, unit_price: l.u, total: l.u != null ? r2(l.q * l.u) : null })));
+      if (e2) toast('Compra salva, mas houve erro nos itens: ' + e2.message);
+    }
+    haptic(); toast(`Compra lançada · ${brl(finalTotal)}`); onClose(); store.reload();
+  };
+  return (
+    <Sheet open={open} onClose={busy ? () => {} : onClose} title="Lançar à mão">
       <Field label="Onde"><input value={f.store} onInput={(e) => set('store', e.target.value)} placeholder="Verdemar, Amazon, farmácia..." /></Field>
-      <div>
-        <Field label="Data"><input type="date" value={f.date} onInput={(e) => set('date', e.target.value)} /></Field>
-        <Field label="Total (R$)"><input inputMode="decimal" value={f.total} onInput={(e) => set('total', e.target.value)} placeholder="0,00" /></Field>
-      </div>
+      <Field label="Data"><input type="date" value={f.date} onInput={(e) => set('date', e.target.value)} /></Field>
       <Field label="Tipo">
         <div class="seg" style={{ margin: 0 }}><button class={f.source === 'manual' ? 'on' : ''} onClick={() => set('source', 'manual')}>Loja física</button><button class={f.source === 'online' ? 'on' : ''} onClick={() => set('source', 'online')}>Online</button></div>
       </Field>
-      <Field label="Pago com"><div class="chips">{PAYMENTS.map((p) => <button key={p} class={'chip' + (f.payment === p ? ' on' : '')} onClick={() => set('payment', p)}>{p}</button>)}</div></Field>
-      <Field label="Itens (opcional, um por linha: nome e valor)"><textarea rows="4" value={f.items} onInput={(e) => set('items', e.target.value)} placeholder={'Sabão em pó Omo 4kg 52,90\nAreia do Garrincha 34,50'} /></Field>
-      <button class="btn block" onClick={save}>Salvar</button>
+      <Field label="Pago com"><div class="chips">{PAYMENTS.map((p) => <button key={p} class={'chip pick' + (f.payment === p ? ' on' : '')} onClick={() => set('payment', p)}>{p}</button>)}</div></Field>
+      <Field label="Total pago (R$)"><input class="total-in" inputMode="decimal" value={f.total} onInput={(e) => set('total', e.target.value)} placeholder={sum > 0 ? fmtIn(sum) + ' (soma dos itens)' : '0,00'} /></Field>
+      <div class="flabel">Itens <span class="muted">(opcional)</span></div>
+      <ItemRows rows={rows} setRows={setRows} index={index} />
+      {lines.length > 0 && (
+        <div class="mcheck">
+          <div><span>Soma dos itens</span><b>{brl(sum)}</b></div>
+          <div><span>Total pago</span><b>{hasTotal ? brl(total) : <span class="muted">vai usar a soma</span>}</b></div>
+          {hasTotal && sum > 0 && <div class={Math.abs(diff) < 0.01 ? 'ok' : 'warn'}><span>Diferença</span><b>{Math.abs(diff) < 0.01 ? 'Bateu ✓' : (diff > 0 ? '+' : '−') + brl(Math.abs(diff))}</b></div>}
+          {hasTotal && sum > 0 && Math.abs(diff) >= 0.01 && <p class="muted small">{diff < 0 ? 'Pagou menos que a soma: pode ser desconto.' : 'Pagou mais que a soma: pode ser frete, taxa ou item faltando.'} Você pode deixar assim ou <button class="linkbtn" onClick={() => set('total', fmtIn(sum))}>usar a soma como total</button>.</p>}
+          {missing > 0 && <p class="muted small">{missing === 1 ? '1 item está' : missing + ' itens estão'} sem valor e não entram na soma.</p>}
+        </div>
+      )}
+      <button class="btn block" style={{ marginTop: 14 }} disabled={busy} onClick={save}>{busy ? <><span class="spin" /> Salvando...</> : 'Salvar compra'}</button>
     </Sheet>
   );
 }
 
 /* ---------------- Detalhe de compra ---------------- */
-function ItemSheet({ item, product, purchase, onClose, store, openProduct }) {
-  const [qty, setQty] = useState(String(item.qty ?? 1));
-  const [total, setTotal] = useState(String(item.total ?? ''));
-  const num = (v) => Number(String(v).replace(',', '.'));
-  const fixTotal = async (delta) => {
-    const nt = +(Number(purchase.total || 0) + delta).toFixed(2);
-    await sb.from('purchases').update({ total: nt }).eq('id', purchase.id);
-  };
+function ItemSheet({ item, product, onClose, store, openProduct }) {
+  const [qty, setQty] = useState(fmtIn(Number(item.qty ?? 1)) || '1');
+  const [unit, setUnit] = useState(item.unit_price != null ? String(+Number(item.unit_price).toFixed(2)).replace('.', ',') : '');
+  const [total, setTotal] = useState(item.total != null ? fmtIn(Number(item.total)) : '');
+  const onQty = (v) => { setQty(v); const q = toNum(v), u = toNum(unit); if (q > 0 && u >= 0) setTotal(fmtIn(q * u)); };
+  const onUnit = (v) => { setUnit(v); const q = toNum(qty), u = toNum(v); if (q > 0 && u >= 0) setTotal(fmtIn(q * u)); };
+  const onTotal = (v) => { setTotal(v); const q = toNum(qty), t = toNum(v); if (q > 0 && t >= 0) setUnit(String(+(t / q).toFixed(2)).replace('.', ',')); };
   const save = async () => {
-    const q = num(qty), t = num(total);
-    if (!(q > 0) || !(t >= 0) || total === '') return toast('Confira a quantidade e o valor');
-    const { error } = await sb.from('purchase_items').update({ qty: q, total: t, unit_price: +(t / q).toFixed(4) }).eq('id', item.id);
+    const q = toNum(qty), t = toNum(total);
+    if (!(q > 0) || !(t >= 0)) return toast('Confira a quantidade e o valor');
+    const { error } = await sb.from('purchase_items').update({ qty: q, total: r2(t), unit_price: +(t / q).toFixed(4) }).eq('id', item.id);
     if (error) return toast('Erro: ' + error.message);
-    await fixTotal(t - Number(item.total || 0));
     onClose(); store.reload();
   };
   const remove = async () => {
     if (!confirm('Remover esse item da compra?')) return;
     await sb.from('purchase_items').delete().eq('id', item.id);
-    await fixTotal(-Number(item.total || 0));
     onClose(); store.reload();
   };
   return (
     <Sheet open onClose={onClose} title={product?.name || item.raw_name}>
       <p class="muted small" style={{ marginTop: 0 }}>Como saiu na nota: {item.raw_name}</p>
       <div class="row2">
-        <Field label={`Quantidade${item.unit ? ' (' + item.unit.toLowerCase() + ')' : ''}`}><input inputMode="decimal" value={qty} onInput={(e) => setQty(e.target.value)} /></Field>
-        <Field label="Valor total (R$)"><input inputMode="decimal" value={total} onInput={(e) => setTotal(e.target.value)} /></Field>
+        <Field label={`Quantidade${item.unit ? ' (' + item.unit.toLowerCase() + ')' : ''}`}><input inputMode="decimal" value={qty} onInput={(e) => onQty(e.target.value)} /></Field>
+        <Field label="Valor unitário (R$)"><input inputMode="decimal" value={unit} onInput={(e) => onUnit(e.target.value)} /></Field>
       </div>
+      <Field label="Total do item (R$)"><input inputMode="decimal" value={total} onInput={(e) => onTotal(e.target.value)} /></Field>
+      <p class="muted small" style={{ marginTop: -4 }}>O total pago na compra não muda sozinho. Se a soma dos itens ficar diferente, a compra mostra a diferença.</p>
       <button class="btn block" onClick={save}>Salvar item</button>
       {product && <button class="btn ghost block" style={{ marginTop: 10 }} onClick={() => { onClose(); openProduct(product.id); }}>Corrigir nome e categoria do produto</button>}
       <button class="btn danger block" style={{ marginTop: 10 }} onClick={remove}>Remover item</button>
@@ -155,16 +235,25 @@ function PurchaseSheet({ id, review, onClose, store, openProduct }) {
   if (!id || !p) return null;
   const setPay = async (pay) => { await sb.from('purchases').update({ payment: pay }).eq('id', id); reload(); };
   const del = async () => { if (!confirm('Apagar essa compra e os itens dela?')) return; await sb.from('purchases').delete().eq('id', id); onClose(); reload(); };
-  const sum = items.reduce((a, i) => a + Number(i.total || 0), 0);
-  const gap = Math.abs(sum - Number(p.total || 0));
+  const sum = r2(items.reduce((a, i) => a + Number(i.total || 0), 0));
+  const gap = r2(Number(p.total || 0) - sum);
+  const useSum = async () => { await sb.from('purchases').update({ total: sum }).eq('id', id); toast('Total atualizado para ' + brl(sum)); reload(); };
+  const editTotal = async () => { const v = prompt('Total pago (R$)', fmtIn(Number(p.total))); if (v == null) return; const t = toNum(v); if (!(t > 0)) return toast('Valor inválido'); await sb.from('purchases').update({ total: r2(t) }).eq('id', id); reload(); };
   return (
     <Sheet open onClose={onClose} title={p.store_name || 'Compra'}>
       {review && <div class="ok-msg">🧐 Confira os itens que a IA leu. Toque num item para corrigir quantidade, valor ou nome.</div>}
       <div class="row" style={{ marginBottom: 10 }}>
-        <div class="grow"><div class="big">{brl(p.total)}</div><div class="muted small">{new Date(p.purchased_at).toLocaleString('pt-BR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Sao_Paulo' })} · {items.length} itens</div></div>
+        <div class="grow"><button class="big linkplain" onClick={editTotal} title="Editar total">{brl(p.total)} <span class="muted small">✎</span></button><div class="muted small">{new Date(p.purchased_at).toLocaleString('pt-BR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Sao_Paulo' })} · {items.length} itens</div></div>
       </div>
-      {items.length > 0 && gap > 1 && <div class="err" style={{ background: 'var(--accent-soft)', color: 'var(--accent-ink)' }}>A soma dos itens ({brl(sum)}) é diferente do total da nota ({brl(p.total)}). Pode ser desconto ou frete, ou um item mal lido.</div>}
-      <div class="chips" style={{ marginBottom: 14 }}>{PAYMENTS.map((x) => <button key={x} class={'chip' + (p.payment === x ? ' on' : '')} onClick={() => setPay(x)}>{x}</button>)}</div>
+      {items.length > 0 && Math.abs(gap) >= 0.01 && (
+        <div class="mcheck" style={{ marginBottom: 12 }}>
+          <div><span>Soma dos itens</span><b>{brl(sum)}</b></div>
+          <div><span>Total pago</span><b>{brl(p.total)}</b></div>
+          <div class="warn"><span>Diferença</span><b>{(gap > 0 ? '+' : '−') + brl(Math.abs(gap))}</b></div>
+          <p class="muted small">Pode ser desconto, frete ou um item mal lido. <button class="linkbtn" onClick={useSum}>Usar a soma como total</button></p>
+        </div>
+      )}
+      <div class="chips" style={{ marginBottom: 14 }}>{PAYMENTS.map((x) => <button key={x} class={'chip pick' + (p.payment === x ? ' on' : '')} onClick={() => setPay(x)}>{x}</button>)}</div>
       <div class="card">
         <table class="t"><tbody>
           {items.map((i) => {
@@ -182,7 +271,7 @@ function PurchaseSheet({ id, review, onClose, store, openProduct }) {
       </div>
       {review && <button class="btn block" style={{ marginTop: 14 }} onClick={onClose}>Está tudo certo</button>}
       <button class="btn danger block" style={{ marginTop: 10 }} onClick={del}>Apagar compra</button>
-      {editItem && <ItemSheet item={editItem} product={prod.get(editItem.product_id)} purchase={p} store={store} onClose={() => setEditItem(null)} openProduct={openProduct} />}
+      {editItem && <ItemSheet item={editItem} product={prod.get(editItem.product_id)} store={store} onClose={() => setEditItem(null)} openProduct={openProduct} />}
     </Sheet>
   );
 }

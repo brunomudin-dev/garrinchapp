@@ -32,9 +32,9 @@ export function MedChips({ store, meds, today }) {
         const lateish = !on && tm && tm <= now;
         const days = medStockDays(m);
         return (
-          <button key={m.id} class={'chip' + (on ? ' on' : '') + (lateish ? ' warn' : '')} onClick={() => toggleMed(store, m, today)}>
+          <button key={m.id} class={'chip' + (on ? ' done' : '') + (lateish ? ' warn' : '')} onClick={() => toggleMed(store, m, today)}>
             <span class="dot">{on && Icon.check}</span>
-            <span>{m.name}{tm && <span class="tm"> · {tm}</span>}{days != null && days <= (m.low_days || 5) && <span class="tm" style={{ color: 'var(--red)' }}> · acaba em {days}d</span>}</span>
+            <span><span class="nm">{m.name}</span>{tm && <span class="tm"> · {tm}</span>}{days != null && days <= (m.low_days || 5) && <span class="tm" style={{ color: 'var(--red)' }}> · acaba em {days}d</span>}</span>
           </button>
         );
       })}

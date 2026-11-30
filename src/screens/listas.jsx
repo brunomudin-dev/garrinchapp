@@ -43,7 +43,7 @@ export function ItemForm({ item, list: list0, store, onClose }) {
   return (
     <div>
       {item?.needs_review && <div class="card" style={{ background: 'var(--accent-soft)', color: 'var(--accent-ink)', marginBottom: 14, fontSize: 14 }}>A leitura automática não teve certeza do nome. Abra o post, confira e corrija o título. Ao salvar, o aviso some.</div>}
-      {!item && <Field label="Lista"><div class="chips">{store.st.lists.map((l) => <button key={l.id} class={'chip' + (l.id === lid ? ' on' : '')} onClick={() => setLid(l.id)}>{l.icon} {l.name}</button>)}</div></Field>}
+      {!item && <Field label="Lista"><div class="chips">{store.st.lists.map((l) => <button key={l.id} class={'chip pick' + (l.id === lid ? ' on' : '')} onClick={() => setLid(l.id)}>{l.icon} {l.name}</button>)}</div></Field>}
       <Field label="Nome"><input value={f.title} onInput={(e) => set('title', e.target.value)} placeholder={PLACEHOLDER[list.kind] || ''} /></Field>
       <Field label="Detalhes"><input value={f.details} onInput={(e) => set('details', e.target.value)} placeholder={list.kind === 'lugares' ? 'Bairro, tipo, o que pedir...' : list.kind === 'filmes' ? 'Onde assistir, quem indicou...' : 'Quem indicou, observação...'} /></Field>
       <Field label="Anotações"><textarea rows="2" value={f.notes} onInput={(e) => set('notes', e.target.value)} placeholder="O que acharam, nota, lembrete..." /></Field>
