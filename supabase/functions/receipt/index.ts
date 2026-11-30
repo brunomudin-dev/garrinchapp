@@ -8,7 +8,7 @@ const cors = {
 };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
-const CATS = ['Hortifrúti', 'Carnes e peixes', 'Frios', 'Laticínios e ovos', 'Padaria', 'Mercearia', 'Bebidas', 'Congelados', 'Limpeza', 'Higiene', 'Pet', 'Farmácia', 'Casa e utilidades', 'Outros'];
+const CATS = ['Hortifrúti', 'Carnes e peixes', 'Frios', 'Laticínios e ovos', 'Padaria', 'Mercearia', 'Bebidas', 'Bebidas alcoólicas', 'Congelados', 'Limpeza', 'Higiene', 'Pet', 'Farmácia', 'Casa e utilidades', 'Outros'];
 const MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
 
 const PROMPT = `Você recebe a foto de um cupom fiscal brasileiro (NFC-e / cupom de supermercado ou farmácia) OU o print de um pedido de compra online (Amazon, Mercado Livre, Shopee, e-mail de confirmação).
@@ -18,7 +18,7 @@ Extraia os dados com precisão. Regras:
 - DESCONTOS DE CLIENTE / FIDELIDADE (muito importante): muitos mercados imprimem, logo abaixo do item, uma segunda linha com o preço de cliente cadastrado (ex.: "MEU VERDEMAR:", "CLIENTE", "CLUBE", "PREÇO ESPECIAL", "DESC.") e depois "VOCE ECONOMIZOU: x,xx". Nesses casos o item vale o preço COM desconto: unit_price = valor unitário da linha de desconto e total = valor total da linha de desconto (ex.: UVA 16,99 com "MEU VERDEMAR 14,99" e "VOCE ECONOMIZOU 2,00" → total 14.99). Nunca crie um item separado para a linha do programa de fidelidade nem para "VOCE ECONOMIZOU". Informe também em "discount" o valor economizado no item (0 se não houver).
 - Outros descontos de item (linha "DESCONTO" ou valor negativo logo abaixo): use o total líquido do item.
 - Confira no fim: a soma dos totais dos itens deve bater (com diferença de centavos) com o "Valor a pagar". Se não bater, revise os descontos de cada item antes de responder.
-- category: escolha uma de: ${CATS.join(', ')}.
+- category: escolha uma de: ${CATS.join(', ')}. Cerveja, chope, vinho, espumante, destilados (vodka, gin, cachaça, whisky, licor) e drinks prontos com álcool vão em "Bebidas alcoólicas"; refrigerante, suco, água, energético e cerveja sem álcool vão em "Bebidas".
 - store_name: nome fantasia do estabelecimento (ou o site, ex.: "Amazon"). cnpj se visível.
 - Ignore frete, taxas e descontos gerais como itens; o total pago deve incluí-los.
 - purchased_at: data e hora da emissão no formato YYYY-MM-DDTHH:MM:SS (horário de Brasília). Se não legível, deixe vazio.
