@@ -22,11 +22,13 @@ Deno.serve(async (req) => {
 
   // Autorização: cron (segredo) ou usuário logado pedindo notificação de teste
   let testUser: string | null = null;
+  let caller: string | null = null;
   if (req.headers.get('x-cron-secret') !== cfg.cron_secret) {
     const auth = req.headers.get('Authorization') || '';
     const { data: u } = await admin.auth.getUser(auth.replace('Bearer ', ''));
-    if (!u?.user || body.mode !== 'test') return json({ error: 'unauthorized' }, 401);
-    testUser = u.user.id;
+    if (!u?.user || !['test', 'complaint'].includes(body.mode)) return json({ error: 'unauthorized' }, 401);
+    caller = u.user.id;
+    if (body.mode === 'test') testUser = u.user.id;
   }
 
   webpush.setVapidDetails('mailto:garrinchapp@example.com', cfg.vapid_public, cfg.vapid_private);
@@ -66,6 +68,21 @@ Deno.serve(async (req) => {
     if (error) return;
     const r = await pushTo(userId, payload, kind);
     if (!r.delivered && r.retryable) await admin.from('notification_log').delete().match({ user_id: userId, kind, ref, sent_on: today });
+  }
+
+  // Reclame aqui: quem postou avisa os outros da casa na hora
+  if (caller && body.mode === 'complaint') {
+    const { data: c } = await admin.from('complaints').select('id, household_id, author_id, body, photo_path').eq('id', body.id).maybeSingle();
+    if (!c || c.author_id !== caller) return json({ error: 'not found' }, 404);
+    const { data: people } = await admin.from('profiles').select('id, display_name').eq('household_id', c.household_id);
+    const author = (people || []).find((p) => p.id === caller);
+    const name = (author?.display_name || 'Alguém').split(' ')[0].replace(/^Gabriela$/, 'Gabi');
+    const txt = (c.body || '').trim();
+    const msg = txt ? (txt.length > 140 ? txt.slice(0, 137) + '...' : txt) : 'Mandou uma foto. Toque pra ver.';
+    for (const p of (people || []).filter((x) => x.id !== caller)) {
+      await notifyOnce(p.id, 'complaint', c.id, todayStr(), { title: `😼 ${name} reclamou${c.photo_path && txt ? ' (com foto)' : ''}`, body: msg, url: '/?tab=reclame', tag: 'complaint-' + c.id });
+    }
+    return json({ ok: true, sent: sent.length, errors });
   }
 
   if (testUser) {

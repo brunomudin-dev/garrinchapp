@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { Avatar, Icon, MenuBtn, toast, haptic } from '../ui.jsx';
-import { sb, firstName } from '../data.js';
+import { sb, firstName, callFn } from '../data.js';
 import { compressBlob } from '../lib/image.js';
 import { todayStr } from '../lib/schedule.js';
 
@@ -57,8 +57,9 @@ export function Reclame({ store }) {
         const { error } = await sb.storage.from(BUCKET).upload(photo_path, photo, { contentType: 'image/jpeg' });
         if (error) throw error;
       }
-      const { error } = await sb.from('complaints').insert({ body: text.trim() || null, photo_path });
+      const { data: row, error } = await sb.from('complaints').insert({ body: text.trim() || null, photo_path }).select('id').single();
       if (error) throw error;
+      callFn('notify', { mode: 'complaint', id: row.id }).catch(() => {});
       setText(''); clearPhoto();
       toast('Reclamação registrada 😼');
       reload();
