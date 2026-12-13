@@ -3,7 +3,7 @@ import { Sheet, Icon, Field, toast, Check, haptic, MenuBtn } from '../ui.jsx';
 import { compress } from '../lib/image.js';
 import { sb, callFn, brl, PAYMENTS, firstName } from '../data.js';
 import { CATEGORY_META, CATEGORY_NAMES, guessCategory, productKey, normalize, prettyName } from '../lib/categories.js';
-import { suggestions, productHistory } from '../lib/suggest.js';
+import { suggestions, productHistory, kindOf, kindKey, kindList, guessKind } from '../lib/suggest.js';
 import { todayStr, fmtRel } from '../lib/schedule.js';
 import { medStockDays } from '../actions.js';
 
@@ -157,7 +157,7 @@ function ManualSheet({ open, onClose, store }) {
       if (need.length) {
         const { data: ex } = await sb.from('products').select('id,key').in('key', need);
         (ex || []).forEach((x) => map.set(x.key, x.id));
-        const create = need.filter((k) => !map.has(k)).map((k) => { const n = lines[keys.indexOf(k)].name.trim(); return { key: k, name: prettyName(n), category: guessCategory(n) }; });
+        const create = need.filter((k) => !map.has(k)).map((k) => { const n = lines[keys.indexOf(k)].name.trim(); return { key: k, name: prettyName(n), category: guessCategory(n), kind: guessKind(n, store.st) }; });
         if (create.length) { const { data: c } = await sb.from('products').insert(create).select('id,key'); (c || []).forEach((x) => map.set(x.key, x.id)); }
       }
       const { error: e2 } = await sb.from('purchase_items').insert(lines.map((l, i) => ({ purchase_id: p.id, product_id: l.pid || map.get(keys[i]), raw_name: l.name.trim(), qty: l.q, unit_price: l.u, total: l.u != null ? r2(l.q * l.u) : null })));
@@ -286,7 +286,13 @@ function ProductSheet({ id, onClose, store }) {
   const min = Math.min(...prices), max = Math.max(...prices), avg = prices.reduce((a, b) => a + b, 0) / (prices.length || 1);
   const best = hist.find((h) => h.unit_price === min);
   const upd = async (row) => { await sb.from('products').update(row).eq('id', id); reload(); };
-  const addList = async () => { await sb.from('shopping_list').insert({ name: p.name, product_id: p.id }); toast('Adicionado à lista'); reload(); };
+  const kind = kindOf(p);
+  const same = st.products.filter((x) => x.id !== p.id && kindKey(x) === kindKey(p));
+  const kinds = kindList(st);
+  const saveKind = (v) => { const t = v.trim(); if (t === (p.kind || '')) return; upd({ kind: t || null }); };
+  // "não sugerir" vale para o tipo todo
+  const setIgnore = async (v) => { await sb.from('products').update({ ignore_suggest: v }).in('id', [p.id, ...same.map((x) => x.id)]); reload(); };
+  const addList = async () => { await sb.from('shopping_list').insert({ name: kind, product_id: p.id }); toast('Adicionado à lista'); reload(); };
   return (
     <Sheet open onClose={onClose} title={p.name}>
       {prices.length > 0 && (
@@ -304,7 +310,15 @@ function ProductSheet({ id, onClose, store }) {
       </div>
       <Field label="Nome"><input value={p.name} onChange={(e) => upd({ name: e.target.value })} /></Field>
       <Field label="Categoria"><select value={p.category} onChange={(e) => upd({ category: e.target.value })}>{CATEGORY_NAMES.map((c) => <option key={c} value={c}>{CATEGORY_META[c].emoji} {c}</option>)}</select></Field>
-      <label class="row" style={{ margin: '6px 4px 16px' }}><input type="checkbox" style={{ width: 22, height: 22 }} checked={p.ignore_suggest} onChange={(e) => upd({ ignore_suggest: e.target.checked })} /><span>Não sugerir na lista de compras</span></label>
+      <Field label="Tipo (o que vai na lista)">
+        <input key={p.id + (p.kind || '')} defaultValue={p.kind || ''} placeholder={p.name} list="kinds-dl" onChange={(e) => saveKind(e.target.value)} />
+        <datalist id="kinds-dl">{kinds.map((k) => <option key={k} value={k} />)}</datalist>
+      </Field>
+      <p class="muted small" style={{ margin: '-4px 4px 12px' }}>
+        Marca e tamanho não importam: qualquer compra do mesmo tipo conta como reposição.
+        {same.length > 0 && <> Também é <b>{kind}</b>: {same.map((x) => x.name).join(', ')}.</>}
+      </p>
+      <label class="row" style={{ margin: '6px 4px 16px' }}><input type="checkbox" style={{ width: 22, height: 22 }} checked={p.ignore_suggest} onChange={(e) => setIgnore(e.target.checked)} /><span>Não sugerir {kind} na lista de compras</span></label>
       <button class="btn block" onClick={addList}>{Icon.plus} Adicionar à lista</button>
     </Sheet>
   );
@@ -315,8 +329,10 @@ function SuggestRow({ s, onAdd, openProduct }) {
   return (
     <div class="row">
       <button class="grow" style={{ textAlign: 'left' }} onClick={() => openProduct(s.product.id)}>
-        <b>{CATEGORY_META[s.product.category]?.emoji} {s.product.name}</b>
-        <div class="muted small">Costuma durar ~{s.avg} dias · última compra há {s.since}</div>
+        <b>{CATEGORY_META[s.product.category]?.emoji} {s.kind}</b>
+        <div class="muted small">Costuma durar ~{s.avg} dias · última compra há {s.since}{s.since === 1 ? ' dia' : ' dias'}</div>
+        {s.kind !== s.product.name && <div class="muted small">Última: {s.product.name}</div>}
+        {s.cheap && <div class="small" style={{ color: 'var(--green)' }}>💡 Mais em conta: {s.cheap.product.name} ({brl(s.cheap.per)}/{s.cheap.base}{s.cheap.store ? ' no ' + s.cheap.store : ''})</div>}
       </button>
       <span class="pill">{s.label}</span>
       <button class="iconbtn" onClick={() => onAdd(s)} aria-label="Adicionar à lista">{Icon.plus}</button>
@@ -336,8 +352,14 @@ function Lista({ store, today, openProduct }) {
   const prodMap = new Map(st.products.map((p) => [p.id, p]));
   const hist = useMemo(() => productHistory(st), [st.items, st.purchases]);
   const byName = useMemo(() => new Map(st.products.map((p) => [p.name.toLowerCase(), p.id])), [st.products]);
+  // item digitado à mão ("água de coco") → produto mais recente desse tipo
+  const byKind = useMemo(() => {
+    const m = new Map();
+    for (const p of st.products) { const h = hist.get(p.id); if (!h || !h.length) continue; const k = kindKey(p); const cur = m.get(k); if (!cur || h[0].date > cur.d) m.set(k, { id: p.id, d: h[0].date }); }
+    return m;
+  }, [st.products, hist]);
   const priceOf = (l) => {
-    const pid = l.product_id || byName.get(l.name.toLowerCase());
+    const pid = l.product_id || byName.get(l.name.toLowerCase()) || byKind.get(normalize(l.name))?.id;
     const h = pid && hist.get(pid);
     if (!h || !h.length || !(h[0].unit_price > 0)) return null;
     const last = h[0];
@@ -363,7 +385,7 @@ function Lista({ store, today, openProduct }) {
   };
   const clear = async () => { await sb.from('shopping_list').delete().in('id', done.map((d) => d.id)); reload(); };
   const addAll = async () => {
-    const rows = [...now.map((s) => ({ name: s.product.name, product_id: s.product.id, source: 'sugestao', note: s.label })), ...lowMeds.map((m) => ({ name: m.name, source: 'estoque' }))];
+    const rows = [...now.map((s) => ({ name: s.kind, product_id: s.product.id, source: 'sugestao', note: s.label })), ...lowMeds.map((m) => ({ name: m.name, source: 'estoque' }))];
     await sb.from('shopping_list').insert(rows);
     toast(`${rows.length} ${rows.length === 1 ? 'item adicionado' : 'itens adicionados'}`);
     reload();
@@ -439,7 +461,7 @@ function Lista({ store, today, openProduct }) {
             {lowMeds.map((m) => (
               <div key={m.id} class="row"><span class="grow"><b>💊 {m.name}</b><div class="muted small">Estoque acaba em ~{medStockDays(m)} dias</div></span><button class="iconbtn" onClick={() => add(m.name, null, 'estoque')}>{Icon.plus}</button></div>
             ))}
-            {now.slice(0, 15).map((s) => <SuggestRow key={s.product.id} s={s} openProduct={openProduct} onAdd={() => add(s.product.name, s.product.id, 'sugestao', s.label)} />)}
+            {now.slice(0, 15).map((s) => <SuggestRow key={s.key} s={s} openProduct={openProduct} onAdd={() => add(s.kind, s.product.id, 'sugestao', s.label)} />)}
           </div>
         </>
       )}
@@ -447,7 +469,7 @@ function Lista({ store, today, openProduct }) {
         <>
           <div class="section"><h2>Talvez precise</h2><span class="muted small">{soon.length}</span></div>
           <div class="suggest stack">
-            {soon.slice(0, 10).map((s) => <SuggestRow key={s.product.id} s={s} openProduct={openProduct} onAdd={() => add(s.product.name, s.product.id, 'sugestao', s.label)} />)}
+            {soon.slice(0, 10).map((s) => <SuggestRow key={s.key} s={s} openProduct={openProduct} onAdd={() => add(s.kind, s.product.id, 'sugestao', s.label)} />)}
           </div>
         </>
       )}

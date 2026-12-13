@@ -19,6 +19,7 @@ Extraia os dados com precisão. Regras:
 - Outros descontos de item (linha "DESCONTO" ou valor negativo logo abaixo): use o total líquido do item.
 - Confira no fim: a soma dos totais dos itens deve bater (com diferença de centavos) com o "Valor a pagar". Se não bater, revise os descontos de cada item antes de responder.
 - category: escolha uma de: ${CATS.join(', ')}. Cerveja, chope, vinho, espumante, destilados (vodka, gin, cachaça, whisky, licor) e drinks prontos com álcool vão em "Bebidas alcoólicas"; refrigerante, suco, água, energético e cerveja sem álcool vão em "Bebidas".
+- kind: o TIPO genérico do produto, como alguém escreveria numa lista de compras sem marca, tamanho, sabor nem embalagem. Seja genérico (ex.: "Água de coco", "Leite", "Iogurte", "Café", "Cerveja", "Refrigerante", "Papel higiênico", "Detergente", "Carne bovina", "Frango", "Peixe", "Chocolate", "Queijo"). Primeira letra maiúscula, singular. TIPOS_EXISTENTES
 - store_name: nome fantasia do estabelecimento (ou o site, ex.: "Amazon"). cnpj se visível.
 - Ignore frete, taxas e descontos gerais como itens; o total pago deve incluí-los.
 - purchased_at: data e hora da emissão no formato YYYY-MM-DDTHH:MM:SS (horário de Brasília). Se não legível, deixe vazio.
@@ -33,7 +34,7 @@ const SCHEMA = {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
-        properties: { raw_name: { type: 'STRING' }, name: { type: 'STRING' }, qty: { type: 'NUMBER' }, unit: { type: 'STRING' }, unit_price: { type: 'NUMBER' }, total: { type: 'NUMBER' }, discount: { type: 'NUMBER' }, category: { type: 'STRING', enum: CATS } },
+        properties: { raw_name: { type: 'STRING' }, name: { type: 'STRING' }, qty: { type: 'NUMBER' }, unit: { type: 'STRING' }, unit_price: { type: 'NUMBER' }, total: { type: 'NUMBER' }, discount: { type: 'NUMBER' }, category: { type: 'STRING', enum: CATS }, kind: { type: 'STRING' } },
         required: ['raw_name', 'name', 'total'],
       },
     },
@@ -41,8 +42,9 @@ const SCHEMA = {
   required: ['items'],
 };
 
-async function readReceipt(images: string[], key: string) {
-  const parts = [...images.map((d) => ({ inline_data: { mime_type: 'image/jpeg', data: d } })), { text: PROMPT }];
+async function readReceipt(images: string[], key: string, kinds: string[]) {
+  const prompt = PROMPT.replace('TIPOS_EXISTENTES', kinds.length ? `Tipos que a casa já usa (reaproveite exatamente quando servir): ${kinds.join(', ')}.` : '');
+  const parts = [...images.map((d) => ({ inline_data: { mime_type: 'image/jpeg', data: d } })), { text: prompt }];
   let lastErr = '';
   for (const m of MODELS) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
@@ -75,7 +77,9 @@ Deno.serve(async (req) => {
     const { data: hh } = await sb.rpc('my_household');
     if (!hh) return json({ error: 'Sessão inválida.' }, 401);
 
-    const r = await readReceipt(images.slice(0, 4), key);
+    const { data: kRows } = await sb.from('products').select('kind').not('kind', 'is', null);
+    const kinds = [...new Set((kRows || []).map((x: { kind: string }) => x.kind.trim()).filter(Boolean))].sort() as string[];
+    const r = await readReceipt(images.slice(0, 4), key, kinds);
     const items = (r.items || []).filter((i: { raw_name?: string; total?: number }) => i.raw_name && i.total != null);
     if (!items.length) return json({ error: 'Não encontrei itens nessa foto. Tente uma foto mais próxima, bem iluminada e com a notinha esticada.' }, 422);
 
@@ -116,7 +120,9 @@ Deno.serve(async (req) => {
     const toCreate = keys.filter((k) => !map.has(k)).map((k) => {
       const it = items.find((i: { raw_name: string }) => productKey(i.raw_name) === k);
       const cat = CATS.includes(it.category) && it.category !== 'Outros' ? it.category : guessCategory(it.raw_name);
-      return { key: k, name: it.name || prettyName(it.raw_name), category: cat };
+      const kd = typeof it.kind === 'string' && it.kind.trim() ? it.kind.trim() : null;
+      const same = kd && kinds.find((x) => x.toLowerCase() === kd.toLowerCase());
+      return { key: k, name: it.name || prettyName(it.raw_name), category: cat, kind: same || kd };
     });
     if (toCreate.length) {
       const { data: created, error: cErr } = await sb.from('products').insert(toCreate).select('id,key');
